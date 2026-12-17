@@ -4,6 +4,11 @@
         "description": "城市",
         "tooltip": "例如：台中、東京、London，也可以填座標：25.03, 121.56。留空時用電腦時區的城市"
     },
+    "auto": {
+        "type": "switch", "default": false,
+        "description": "用網路位置自動定位",
+        "tooltip": "用網路 IP 推測你在哪個城市，會連到 get.geojs.io。只能準到城市，用 VPN 時會不準。定位不到時用上面填的城市"
+    },
     "scale": {
         "type": "scale", "default": 1.0, "min": 0.8, "max": 2.0, "step": 0.1,
         "description": "大小"

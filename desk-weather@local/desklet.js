@@ -19,6 +19,7 @@ const DAYS = [5, 7];    // 小卡片和放大頁各顯示幾天
 const HOURS = 24;       // 逐時圖畫幾小時
 const SLOT = 3;         // 每幾小時標一次數字
 const REFRESH = 15;     // 幾分鐘更新一次
+const RELOCATE = 180;   // 自動定位時，幾分鐘重新定位一次
 const STALE = 120;      // 資料超過幾分鐘沒更新時提醒
 const MOVE = 450;       // 元件移動的動畫長度（毫秒）
 const STAGGER = 220;    // 依序出現的元件，最後一個比第一個晚多久（毫秒）
@@ -56,7 +57,9 @@ class WeatherDesklet extends Desklet.Desklet {
         this._client = new Weather.Client();
         this._timer = 0;
         this._typing = 0;       // 城市打完字才去查
-        this._place = null;     // {name, latitude, longitude}
+        this._place = null;     // {name, latitude, longitude, detected}
+        this._locatedAt = 0;    // 上次嘗試定位的時間（毫秒）
+        this._moving = 0;       // 換了網路，等它穩定後重新定位
         this._data = null;      // 最新的天氣
         this._dataAt = 0;       // 什麼時候讀到的（毫秒）
         this._problem = null;   // 讀不到時要顯示的原因
@@ -73,7 +76,10 @@ class WeatherDesklet extends Desklet.Desklet {
         this._columns = [];     // 放大頁可以點的 [日期, 元件]
 
         this.settings = new Settings.DeskletSettings(this, metadata.uuid, deskletId);
-        this.settings.bind("city", "city", () => this._onCityChanged());
+        this.settings.bind("city", "city", () => {
+            if (!this._place || !this._place.detected) this._onCityChanged();      // 定位中就用不到
+        });
+        this.settings.bind("auto", "auto", () => this._onCityChanged());
         this.settings.bind("scale", "scale", () => this._build());
         this.settings.bind("opacity", "opacity", () => this._build());
 
@@ -103,13 +109,15 @@ class WeatherDesklet extends Desklet.Desklet {
         });
         this._network = Gio.NetworkMonitor.get_default();
         this._networkId = this._network.connect("network-changed", (monitor, available) => {
-            if (available && this._problem) this._load();
+            if (!available) return;
+            if (this._problem) this._load();
+            if (this.auto) this._onNetworkChanged();
         });
     }
 
     on_desklet_removed() {
         this._removed = true;
-        for (const id of [this._timer, this._typing]) if (id) GLib.source_remove(id);
+        for (const id of [this._timer, this._typing, this._moving]) if (id) GLib.source_remove(id);
         if (this._networkId) this._network.disconnect(this._networkId);
         this._client.destroy();
         this._stopMotion();
@@ -141,11 +149,37 @@ class WeatherDesklet extends Desklet.Desklet {
         return (Date.now() - this._dataAt) / 60000;
     }
 
+    // 可能換了地方。連上網路時會連續通知好幾次，所以等幾秒再定位
+    _onNetworkChanged() {
+        if (this._moving) GLib.source_remove(this._moving);
+        this._moving = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 5, () => {
+            this._moving = 0;
+            this._locatedAt = 0;
+            this._load();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // 定位不到就沿用上次的位置，從來沒定位到過才用設定的城市
+    async _locate() {
+        if (this.auto && Date.now() - this._locatedAt >= RELOCATE * 60000) {
+            this._locatedAt = Date.now();
+            try {
+                return await this._client.detect();
+            } catch (e) {
+                global.log("desk-weather: " + e.message);
+                if (!this._place || !this._place.detected) this._locatedAt = 0;     // 下次更新時再試
+            }
+        }
+        return this._place || this._client.locate(this.city);
+    }
+
     _onCityChanged() {
         if (this._typing) GLib.source_remove(this._typing);
         this._typing = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1200, () => {
             this._typing = 0;
             this._place = null;
+            this._locatedAt = 0;
             this._data = null;
             this._problem = null;
             this._day = null;
@@ -162,8 +196,10 @@ class WeatherDesklet extends Desklet.Desklet {
         const request = ++this._request, isOld = () => this._removed || request !== this._request;
         let problem = null;
         try {
-            const place = this._place || await this._client.locate(this.city);
+            const place = await this._locate();
             if (isOld()) return;
+            const old = this._place;
+            if (place && old && (place.latitude !== old.latitude || place.longitude !== old.longitude)) this._data = null;
             this._place = place;
             if (place) {
                 const data = await this._client.forecast(place);
@@ -278,7 +314,9 @@ class WeatherDesklet extends Desklet.Desklet {
         if (!this._data) return [this._problem || "讀取中…", !!this._problem];
         const time = this._data.now.time.slice(11);
         const isAway = this._data.offset !== GLib.DateTime.new_now_local().get_utc_offset() / 1e6;
-        return this._age() >= STALE ? [`⚠ ${time} 之後沒有更新`, true] : [isAway ? `當地 ${time}` : `${time} 更新`, false];
+        if (this._age() >= STALE) return [`⚠ ${time} 之後沒有更新`, true];
+        const source = !this.auto ? "" : this._place.detected ? "自動定位 · " : "定位不到 · ";
+        return [source + (isAway ? `當地 ${time}` : `${time} 更新`), false];
     }
 
     _buildSmall() {

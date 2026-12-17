@@ -5,6 +5,7 @@ const Soup = imports.gi.Soup;
 
 const FORECAST = "https://api.open-meteo.com/v1/forecast";
 const SEARCH = "https://geocoding-api.open-meteo.com/v1/search";
+const IP_LOCATION = "https://get.geojs.io/v1/ip/geo.json";
 
 // 台灣的縣市名稱它不一定查得到，所以直接寫在這裡
 const TAIWAN = {
@@ -38,6 +39,12 @@ function defaultCity() {
     return name === "Taipei" ? "台北" : name;
 }
 
+// 兩點大約相距幾公里
+function distance(a, b) {
+    const y = (a[0] - b[0]) * 111, x = (a[1] - b[1]) * 111 * Math.cos(a[0] * Math.PI / 180);
+    return Math.hypot(x, y);
+}
+
 class Client {
     constructor() {
         this._session = new Soup.Session({ timeout: 20, user_agent: "cinnamon-weather-desklet" });
@@ -49,7 +56,7 @@ class Client {
 
     _get(url, params) {
         const query = Object.keys(params).map(key => `${key}=${encodeURIComponent(params[key])}`).join("&");
-        const message = Soup.Message.new("GET", `${url}?${query}`);
+        const message = Soup.Message.new("GET", query ? `${url}?${query}` : url);
         return new Promise((resolve, reject) => {
             this._session.send_and_read_async(message, GLib.PRIORITY_DEFAULT, null, (session, result) => {
                 try {
@@ -84,6 +91,22 @@ class Client {
         if (!found.length) return null;
         const best = found.reduce((a, b) => (b.population || 0) > (a.population || 0) ? b : a);
         return { name: chinese || /[一-鿿]/.test(best.name) ? best.name : text, latitude: best.latitude, longitude: best.longitude };
+    }
+
+    // 用網路 IP 推測在哪個城市
+    async detect() {
+        const data = await this._get(IP_LOCATION, {});
+        const latitude = parseFloat(data.latitude), longitude = parseFloat(data.longitude), here = [latitude, longitude];
+        if (!isFinite(latitude) || !isFinite(longitude)) throw new Error("no location for this network");
+        const place = { name: data.city || data.region || data.country || "目前位置", latitude, longitude, detected: true };
+        if (data.country_code === "TW") {
+            // 回傳的是英文名稱，用最近的縣市換成中文
+            place.name = Object.keys(TAIWAN).reduce((a, b) => distance(here, TAIWAN[b]) < distance(here, TAIWAN[a]) ? b : a);
+        } else if (data.city) {
+            const known = await this.locate(data.city).catch(() => null);
+            if (known && distance(here, [known.latitude, known.longitude]) < 100) place.name = known.name;
+        }
+        return place;
     }
 
     async forecast({ latitude, longitude }) {
