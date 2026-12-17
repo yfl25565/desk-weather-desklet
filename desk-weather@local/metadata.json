@@ -1,0 +1,9 @@
+{
+    "uuid": "desk-weather@local",
+    "name": "天氣",
+    "description": "顯示現在的天氣和未來幾天的預報，點一下放大看每小時的溫度和降雨機率",
+    "icon": "weather-few-clouds",
+    "version": "1.0",
+    "max-instances": "10",
+    "prevent-decorations": true
+}
