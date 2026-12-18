@@ -16,6 +16,7 @@ const Astro = require("./astro");
 const WIDTH = 270;
 const PADDING = 14;
 const ZOOM = 2;         // 點一下放大幾倍
+const MARGIN = 40;      // 放大時和螢幕邊緣至少留多少
 const GRID = 10;        // 組件寬高進位到這個的倍數，方便排版
 const DAYS = [5, 7];    // 小卡片和放大頁各顯示幾天
 const FACTS = 250;      // 放大頁下面的日月資料多高（放大兩倍時的像素）
@@ -841,8 +842,10 @@ class WeatherDesklet extends Desklet.Desklet {
 
     _keepOnScreen(width, height) {
         const area = this._workArea(), from = [this.actor.x, this.actor.y];
-        const to = [Math.max(area.x, Math.min(from[0], area.x + area.width - Math.round(width))),
-            Math.max(area.y, Math.min(from[1], area.y + area.height - Math.round(height)))];
+        // 離邊緣太近就移開；本來就擺得比 MARGIN 更靠邊的話，那一邊維持原樣
+        const fit = (start, length, size, now) =>
+            Math.max(Math.min(now, start + MARGIN), Math.min(now, start + length - MARGIN - Math.round(size)));
+        const to = [fit(area.x, area.width, width, from[0]), fit(area.y, area.height, height, from[1])];
         if (to[0] === from[0] && to[1] === from[1]) return;
         this.actor.set_position(...to);
         this._home = { from, to };
@@ -868,7 +871,7 @@ class WeatherDesklet extends Desklet.Desklet {
         const area = this._workArea();
         this._expandedZoom = 1;
         const [width, height] = this._largeSize();
-        this._expandedZoom = Math.min(ZOOM, area.width / width, area.height / height);
+        this._expandedZoom = Math.min(ZOOM, (area.width - 2 * MARGIN) / width, (area.height - 2 * MARGIN) / height);
         this._expanded = true;
         this._grabKeys();
         this._detail.show();        // 要先顯示，內容的高度才量得準
