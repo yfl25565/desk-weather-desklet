@@ -7,7 +7,7 @@
     "auto": {
         "type": "switch", "default": false,
         "description": "用網路位置自動定位",
-        "tooltip": "用網路 IP 推測你在哪個城市，會連到 get.geojs.io。只能準到城市，用 VPN 時會不準。定位不到時用上面填的城市"
+        "tooltip": "用網路 IP 推測你在哪個城市，會連到 get.geojs.io。只能準到城市，用 VPN 時會不準。定位不到時，或連的是學校的學術網路（TANet）時，用上面填的城市"
     },
     "scale": {
         "type": "scale", "default": 1.0, "min": 0.8, "max": 2.0, "step": 0.1,

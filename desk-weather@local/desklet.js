@@ -59,6 +59,7 @@ class WeatherDesklet extends Desklet.Desklet {
         this._typing = 0;       // 城市打完字才去查
         this._place = null;     // {name, latitude, longitude, detected}
         this._locatedAt = 0;    // 上次嘗試定位的時間（毫秒）
+        this._campus = false;   // 連的是 IP 看不出位置的學術網路
         this._moving = 0;       // 換了網路，等它穩定後重新定位
         this._data = null;      // 最新的天氣
         this._dataAt = 0;       // 什麼時候讀到的（毫秒）
@@ -160,17 +161,21 @@ class WeatherDesklet extends Desklet.Desklet {
         });
     }
 
-    // 定位不到就沿用上次的位置，從來沒定位到過才用設定的城市
+    // 定位不到就沿用上次的位置，從來沒定位到過才用設定的城市。
+    // 在學術網路上 IP 看不出位置，改用設定的城市
     async _locate() {
         if (this.auto && Date.now() - this._locatedAt >= RELOCATE * 60000) {
             this._locatedAt = Date.now();
             try {
-                return await this._client.detect();
+                const place = await this._client.detect();
+                this._campus = !place;
+                if (place) return place;
             } catch (e) {
                 global.log("desk-weather: " + e.message);
                 if (!this._place || !this._place.detected) this._locatedAt = 0;     // 下次更新時再試
             }
         }
+        if (this.auto && this._campus && (!this._place || this._place.detected)) return this._client.locate(this.city);
         return this._place || this._client.locate(this.city);
     }
 
@@ -315,7 +320,7 @@ class WeatherDesklet extends Desklet.Desklet {
         const time = this._data.now.time.slice(11);
         const isAway = this._data.offset !== GLib.DateTime.new_now_local().get_utc_offset() / 1e6;
         if (this._age() >= STALE) return [`⚠ ${time} 之後沒有更新`, true];
-        const source = !this.auto ? "" : this._place.detected ? "自動定位 · " : "定位不到 · ";
+        const source = !this.auto ? "" : this._place.detected ? "自動定位 · " : this._campus ? "學術網路 · " : "定位不到 · ";
         return [source + (isAway ? `當地 ${time}` : `${time} 更新`), false];
     }
 

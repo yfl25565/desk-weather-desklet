@@ -6,6 +6,7 @@ const Soup = imports.gi.Soup;
 const FORECAST = "https://api.open-meteo.com/v1/forecast";
 const SEARCH = "https://geocoding-api.open-meteo.com/v1/search";
 const IP_LOCATION = "https://get.geojs.io/v1/ip/geo.json";
+const TANET = 1659;     // 台灣學術網路，各校的 IP 都會被定到台中
 
 // 台灣的縣市名稱它不一定查得到，所以直接寫在這裡
 const TAIWAN = {
@@ -93,9 +94,10 @@ class Client {
         return { name: chinese || /[一-鿿]/.test(best.name) ? best.name : text, latitude: best.latitude, longitude: best.longitude };
     }
 
-    // 用網路 IP 推測在哪個城市
+    // 用網路 IP 推測在哪個城市。在 IP 看不出位置的網路上回傳 null
     async detect() {
         const data = await this._get(IP_LOCATION, {});
+        if (Number(data.asn) === TANET || /TANet/.test(data.organization_name || "")) return null;
         const latitude = parseFloat(data.latitude), longitude = parseFloat(data.longitude), here = [latitude, longitude];
         if (!isFinite(latitude) || !isFinite(longitude)) throw new Error("no location for this network");
         const place = { name: data.city || data.region || data.country || "目前位置", latitude, longitude, detected: true };
