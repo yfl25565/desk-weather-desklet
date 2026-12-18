@@ -115,8 +115,9 @@ class Client {
         const data = await this._get(FORECAST, {
             latitude, longitude, timezone: "auto", forecast_days: 8,
             current: "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day",
-            hourly: "temperature_2m,precipitation_probability",
-            daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max",
+            hourly: "temperature_2m,precipitation_probability,pressure_msl,dew_point_2m,cloud_cover,visibility,wind_direction_10m,wind_gusts_10m",
+            daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max," +
+                "precipitation_sum,sunshine_duration,daylight_duration,wind_direction_10m_dominant,wind_gusts_10m_max",
         });
         const { current, hourly, daily } = data;
         return {
@@ -126,12 +127,18 @@ class Client {
                 humidity: current.relative_humidity_2m, code: current.weather_code, wind: current.wind_speed_10m,
                 night: !current.is_day,
             },
-            hours: hourly.time.map((time, i) => ({ time, temp: hourly.temperature_2m[i], rain: hourly.precipitation_probability[i] }))
+            hours: hourly.time.map((time, i) => ({
+                time, temp: hourly.temperature_2m[i], rain: hourly.precipitation_probability[i],
+                pressure: hourly.pressure_msl[i], dew: hourly.dew_point_2m[i], cloud: hourly.cloud_cover[i],
+                visibility: hourly.visibility[i], direction: hourly.wind_direction_10m[i], gust: hourly.wind_gusts_10m[i],
+            }))
                 .filter(hour => hour.temp !== null),
             days: daily.time.map((date, i) => ({
                 date, code: daily.weather_code[i], high: daily.temperature_2m_max[i], low: daily.temperature_2m_min[i],
                 rain: daily.precipitation_probability_max[i], uv: daily.uv_index_max[i],
                 sunrise: daily.sunrise[i].slice(11), sunset: daily.sunset[i].slice(11),
+                rainfall: daily.precipitation_sum[i], sunshine: daily.sunshine_duration[i], daylight: daily.daylight_duration[i],
+                direction: daily.wind_direction_10m_dominant[i], gust: daily.wind_gusts_10m_max[i],
             })).filter(day => day.high !== null),
         };
     }

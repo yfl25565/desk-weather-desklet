@@ -11,12 +11,14 @@ const Main = imports.ui.main;
 const Settings = imports.ui.settings;
 const Weather = require("./weather");
 const Icons = require("./icons");
+const Astro = require("./astro");
 
 const WIDTH = 270;
 const PADDING = 14;
 const ZOOM = 2;         // 點一下放大幾倍
 const GRID = 10;        // 組件寬高進位到這個的倍數，方便排版
 const DAYS = [5, 7];    // 小卡片和放大頁各顯示幾天
+const FACTS = 250;      // 放大頁下面的日月資料多高（放大兩倍時的像素）
 const HOURS = 24;       // 逐時圖畫幾小時
 const SLOT = 3;         // 每幾小時標一次數字
 const REFRESH = 15;     // 幾分鐘更新一次
@@ -47,6 +49,39 @@ function uvLevel(uv) {
 }
 
 // 量過大小的文字換內容後，寬度會停在舊的長度，要另外請它重新排版
+// 風從哪個方向吹來
+function windFrom(degree) {
+    return ["北", "東北", "東", "東南", "南", "西南", "西", "西北"][Math.round(degree / 45) % 8] + "風";
+}
+
+// 3600 秒 -> "1 小時 0 分"
+function duration(seconds) {
+    const minutes = Math.round(seconds / 60);
+    return `${Math.floor(minutes / 60)} 小時 ${minutes % 60} 分`;
+}
+
+// 農曆，例如 "十一月初十"。月份名稱用一般月曆上的寫法
+function lunarDate(date) {
+    try {
+        const parts = new Intl.DateTimeFormat("zh-TW-u-ca-chinese", { timeZone: "UTC", month: "long", day: "numeric" })
+            .formatToParts(new Date(date + "T12:00:00Z"));
+        const part = type => (parts.find(item => item.type === type) || {}).value || "";
+        const month = part("month").replace("冬月", "十一月").replace("臘月", "十二月");
+        const day = Number(part("day")), digits = "一二三四五六七八九十";
+        if (!month || !day) return "—";
+        const name = day <= 10 ? "初" + digits[day - 1] : day < 20 ? "十" + digits[day - 11]
+            : day === 20 ? "二十" : day < 30 ? "廿" + digits[day - 21] : "三十";
+        return month + name;
+    } catch (e) {
+        return "—";
+    }
+}
+
+function average(values) {
+    const known = values.filter(value => value !== null && value !== undefined);
+    return known.length ? known.reduce((sum, value) => sum + value, 0) / known.length : null;
+}
+
 function setText(label, text) {
     if (label.get_text() === text) return;
     label.set_text(text);
@@ -355,7 +390,7 @@ class WeatherDesklet extends Desklet.Desklet {
 
     _buildDetail() {
         const page = this._detail;
-        const [width, height] = this._small.map(length => Math.round(length * this._expandedZoom));
+        const [width, height] = this._largeSize();
         this._stopMorph();
         page.destroy_all_children();
         page.set_size(-1, -1);      // 取消固定大小，才量得到內容的高度
@@ -368,12 +403,14 @@ class WeatherDesklet extends Desklet.Desklet {
         this._summary(page, 76, 50, 18, 13, 4, true);
         const plot = this._hourly(page, inner);
         this._dayStrip(page, inner, DAYS[1], 34, 13, 12);
+        this._facts(page, inner);
 
         // 逐時圖用掉剩下的高度
         plot.style = "height: 0px;";
         const rest = height - page.get_preferred_height(width)[1];
         this._zoom = 1;
         this._sizePlot(plot, Math.max(40, rest));
+        this._showFacts();
         page.set_size(width, height);
         this._backdrop.set_size(width, height);
         this._stack.set_size(width, height);
@@ -462,6 +499,127 @@ class WeatherDesklet extends Desklet.Desklet {
             strip.add_actor(column);
         }
         page.add_actor(strip);
+    }
+
+    // ---- 日月和其他資料 ----
+
+    // 每格是 [標題, key]，數值由 _showFacts 填
+    _facts(page, inner) {
+        const rows = [
+            [["日出", "sunrise"], ["日落", "sunset"], ["白天長度", "daylight"], ["日照", "sunshine"]],
+            [["月出", "moonrise"], ["月沒", "moonset"], ["月相", "phase"], ["月齡", "age"]],
+            [["太陽星座", "sign"], ["月亮星座", "moonSign"], ["農曆", "lunar"], ["下一個節氣", "term"]],
+            [["風向", "direction"], ["陣風", "gust"], ["雨量", "rainfall"], ["氣壓", "pressure"]],
+            [["露點", "dew"], ["雲量", "cloud"], ["能見度", "visibility"], ["紫外線", "uv"]],
+        ];
+        page.add_actor(this._tag(new St.Bin({ style: `height: 1px; background-color: ${LINE}; margin-top: ${this._px(12)}px;` }), "box", "facts:line"));
+        this._factTitle = this._tag(this._label(" ", 13, INK, `margin-top: ${this._px(8)}px;`), "text", "facts:title");
+        page.add_actor(this._factTitle);
+        this._factLabels = {};
+        const width = Math.floor(inner / 4);
+        for (const items of rows) {
+            const row = new St.BoxLayout({ style: `margin-top: ${this._px(7)}px;` });
+            for (const [name, key] of items) {
+                const tile = new St.BoxLayout({ vertical: true, style: `width: ${width}px;` });
+                tile.add_actor(this._tag(this._label(name, 11, INK_2), "text", `fact:${key}:name`));
+                const value = new St.BoxLayout({ style: `height: ${this._px(22)}px;` });
+                if (key === "phase") {
+                    this._moonIcon = this._tag(new St.DrawingArea({ style: `width: ${this._px(16)}px; height: ${this._px(16)}px; margin-right: ${this._px(6)}px;` }), "box", "fact:phase:icon");
+                    this._moonIcon.connect("repaint", () => this._drawMoon(this._moonIcon));
+                    value.add(this._moonIcon, { y_fill: false, y_align: St.Align.MIDDLE });
+                }
+                const label = this._label(" ", 15, INK, "font-weight: bold;");
+                value.add(this._tag(label, "text", `fact:${key}`), { y_fill: false, y_align: St.Align.MIDDLE });
+                this._factLabels[key] = label;
+                tile.add_actor(value);
+                row.add_actor(tile);
+            }
+            page.add_actor(row);
+        }
+    }
+
+    // 看的那天：選了某天就是那天，不然是今天和現在
+    _showFacts() {
+        if (!this._factLabels) return;
+        const set = (key, text) => setText(this._factLabels[key], text === null || text === undefined ? "—" : text);
+        const today = this._localTime().slice(0, 10), date = this._day || today, isNow = !this._day;
+        const data = this._data, day = data && data.days.find(item => item.date === date);
+        setText(this._factTitle, `${this._dayName(date)} ${Number(date.slice(5, 7))}/${Number(date.slice(8))}` + (isNow ? " · 現在" : ""));
+        if (!data || !this._place) {
+            for (const key in this._factLabels) set(key, null);
+            this._moonPhase = null;
+            this._moonIcon.queue_repaint();
+            return;
+        }
+        const offset = data.offset * 1000, start = Date.parse(date + "T00:00:00Z") - offset;
+        const at = isNow ? Date.now() : start + Astro.DAY / 2;      // 月相和星座看哪個時間
+        const clock = ms => ms === null ? "這天沒有" : new Date(ms + offset + 30000).toISOString().slice(11, 16);
+        const { latitude, longitude } = this._place;
+
+        set("sunrise", day && day.sunrise);
+        set("sunset", day && day.sunset);
+        set("daylight", day && day.daylight !== null ? duration(day.daylight) : null);
+        set("sunshine", day && day.sunshine !== null ? `${(day.sunshine / 3600).toFixed(1)} 小時` : null);
+
+        const moon = Astro.riseSet(Astro.moon, start, latitude, longitude);
+        set("moonrise", clock(moon.rise));
+        set("moonset", clock(moon.set));
+        const phase = this._moonPhase = Astro.moonPhase(at);
+        this._moonSouth = latitude < 0;
+        this._moonIcon.queue_repaint();
+        set("phase", `${phase.name} ${Math.round(phase.lit * 100)}%`);
+        set("age", `${phase.age.toFixed(1)} 天`);
+
+        set("sign", Astro.sunSign(at));
+        set("moonSign", Astro.moonSign(at));
+        set("lunar", lunarDate(date));
+        const term = Astro.nextTerm(start);
+        if (term) {
+            const when = new Date(Date.parse(date + "T00:00:00Z") + term.days * Astro.DAY);
+            set("term", term.days ? `${term.name} ${when.getUTCMonth() + 1}/${when.getUTCDate()}` : `${term.name}（當天）`);
+        } else {
+            set("term", null);
+        }
+
+        // 現在就用這個小時的數字，其他天用整天的
+        const hours = data.hours.filter(hour => hour.time.startsWith(date));
+        const hour = isNow && data.hours.find(item => item.time === this._localTime().slice(0, 13) + ":00");
+        const pick = (key, combine) => hour ? hour[key] : hours.length ? combine(hours.map(item => item[key])) : null;
+        const direction = hour ? hour.direction : day && day.direction;
+        const gust = hour ? hour.gust : day && day.gust;
+        set("direction", direction !== null && direction !== undefined ? windFrom(direction) : null);
+        set("gust", gust !== null && gust !== undefined ? `${Math.round(gust)} km/h` : null);
+        set("rainfall", day && day.rainfall !== null ? `${day.rainfall.toFixed(1)} mm` : null);
+        const pressure = pick("pressure", average), dew = pick("dew", average), cloud = pick("cloud", average);
+        const visibility = pick("visibility", values => Math.min(...values.filter(value => value !== null)));
+        set("pressure", pressure !== null ? `${Math.round(pressure)} hPa` : null);
+        set("dew", dew !== null ? degrees(dew) : null);
+        set("cloud", cloud !== null ? percent(cloud) : null);
+        set("visibility", visibility !== null && isFinite(visibility) ? `${visibility >= 10000 ? Math.round(visibility / 1000) : (visibility / 1000).toFixed(1)} km` : null);
+        set("uv", day && day.uv !== null ? `${Math.round(day.uv)} · ${uvLevel(day.uv)}` : null);
+    }
+
+    // 月亮被照亮的部分。北半球漸盈時亮在右邊
+    _drawMoon(area) {
+        const cr = area.get_context(), [width, height] = area.get_surface_size();
+        const r = Math.min(width, height) / 2 - 0.5, phase = this._moonPhase;
+        cr.translate(width / 2, height / 2);
+        cr.setSourceRGB(0.27, 0.28, 0.31);
+        cr.arc(0, 0, r, 0, 2 * Math.PI);
+        cr.fill();
+        if (phase) {
+            const waning = phase.angle > 180;
+            if (waning !== this._moonSouth) cr.scale(-1, 1);
+            const turn = (waning ? 360 - phase.angle : phase.angle) * Math.PI / 180;
+            cr.setSourceRGB(0.93, 0.93, 0.88);
+            cr.arc(0, 0, r, -Math.PI / 2, Math.PI / 2);
+            cr.save();
+            cr.scale(Math.cos(turn) || 1e-6, 1);
+            cr.arcNegative(0, 0, r, Math.PI / 2, -Math.PI / 2);
+            cr.restore();
+            cr.fill();
+        }
+        cr.$dispose();
     }
 
     // ---- 逐時圖 ----
@@ -608,6 +766,7 @@ class WeatherDesklet extends Desklet.Desklet {
         this._stopMorph();
         this._day = this._day === date ? null : date;
         for (const [, column] of this._columns) column._paint();
+        this._showFacts();
         const to = this._shape();
         this._showHours(to);
         if (!Main.animations_enabled || from.temps.length !== to.temps.length) return;
@@ -699,15 +858,23 @@ class WeatherDesklet extends Desklet.Desklet {
         this._home = null;
     }
 
+    // 放大後的 [寬, 高]：小卡片等比例放大，再加上日月資料
+    _largeSize() {
+        const [width, height] = this._small;
+        return [width, height + FACTS * this.scale / ZOOM].map(length => Math.round(length * this._expandedZoom));
+    }
+
     _expand() {
-        const [width, height] = this._small, area = this._workArea();
+        const area = this._workArea();
+        this._expandedZoom = 1;
+        const [width, height] = this._largeSize();
         this._expandedZoom = Math.min(ZOOM, area.width / width, area.height / height);
         this._expanded = true;
         this._grabKeys();
         this._detail.show();        // 要先顯示，內容的高度才量得準
         this._buildDetail();
         const [x, y] = [this.actor.x, this.actor.y];
-        this._keepOnScreen(width * this._expandedZoom, height * this._expandedZoom);
+        this._keepOnScreen(...this._largeSize());
         this.actor.get_parent().set_child_above_sibling(this.actor, null);
         const scale = 1 / this._expandedZoom;
         this._animate(this._frame, this._detail, [scale, x - this.actor.x, y - this.actor.y], [1, 0, 0], () => {
@@ -732,6 +899,7 @@ class WeatherDesklet extends Desklet.Desklet {
         this._day = null;
         this._columns = [];
         this._plot = null;
+        this._factLabels = null;
         this._detail.hide();
         this._detail.destroy_all_children();
         this._backdrop.hide();
@@ -750,8 +918,10 @@ class WeatherDesklet extends Desklet.Desklet {
         this._frame.set_scale(this._expandedZoom, this._expandedZoom);
         // 小卡片可以半透明，放大後不行，所以墊一層會淡入淡出的底色
         this._backdrop.show();
-        this._backdrop.opacity = opening ? 0 : 255;
-        this._ease(this._backdrop, { opacity: opening ? 255 : 0 });
+        // 放大頁比小卡片的比例高，底色的高度要從小卡片的開始長
+        const short = this._small[1] * this._expandedZoom / this._largeSize()[1];
+        this._backdrop.set({ opacity: opening ? 0 : 255, scale_y: opening ? short : 1 });
+        this._ease(this._backdrop, { opacity: opening ? 255 : 0, scale_y: opening ? 1 : short });
         this._move(oldPage, newPage);
         const card = ([scale, x, y]) => ({ scale_x: scale, scale_y: scale, translation_x: x, translation_y: y });
         actor.set(card(from));
