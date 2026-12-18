@@ -1,3 +1,4 @@
+const Cinnamon = imports.gi.Cinnamon;
 const Clutter = imports.gi.Clutter;
 const Gio = imports.gi.Gio;
 const GLib = imports.gi.GLib;
@@ -21,6 +22,7 @@ const SLOT = 3;         // 每幾小時標一次數字
 const REFRESH = 15;     // 幾分鐘更新一次
 const RELOCATE = 180;   // 自動定位時，幾分鐘重新定位一次
 const STALE = 120;      // 資料超過幾分鐘沒更新時提醒
+const KEY_REPEAT = 150;     // 按住方向鍵時最快多久換一天（毫秒）
 const MOVE = 450;       // 元件移動的動畫長度（毫秒）
 const STAGGER = 220;    // 依序出現的元件，最後一個比第一個晚多久（毫秒）
 const INK = "#efefef";
@@ -91,6 +93,9 @@ class WeatherDesklet extends Desklet.Desklet {
         this._detail = new St.BoxLayout({ vertical: true, visible: false });    // 放大頁
         for (const layer of [this._backdrop, this._frame, this._detail]) this._stack.add_actor(layer);
         this.setContent(this._stack);
+        this.actor.connect("key-press-event", (actor, event) => this._onKey(event));
+        this._lastKey = 0;      // 上次用方向鍵換天的時間
+        this._typingWindow = null;  // 放大前正在打字的視窗
     }
 
     on_desklet_added_to_desktop() {
@@ -123,6 +128,7 @@ class WeatherDesklet extends Desklet.Desklet {
         this._client.destroy();
         this._stopMotion();
         this._stopMorph();
+        this._releaseKeys();
         this.actor.remove_all_transitions();
         this._goHome();
         // 重新載入時，新組件會比這裡先登記好設定；finalize 會把它一起刪掉，所以要放回去
@@ -138,6 +144,7 @@ class WeatherDesklet extends Desklet.Desklet {
             this._expand();
             return;
         }
+        this._grabKeys();       // 中途點過別的視窗的話，鍵盤已經跟過去了
         const source = event && event.get_source();
         const column = source && this._columns.find(([, actor]) => actor === source || actor.contains(source));
         if (column) this._pickDay(column[0]);
@@ -620,6 +627,45 @@ class WeatherDesklet extends Desklet.Desklet {
         morph.start();
     }
 
+    // 放大時讓鍵盤輸入到組件。不鎖住畫面，點別的視窗鍵盤就跟著過去
+    _grabKeys() {
+        if (Main.modalCount) return;
+        if (!this._hasKeys()) {
+            this._typingWindow = global.display.focus_window;
+            global.set_stage_input_mode(Cinnamon.StageInputMode.FOCUSED);
+        }
+        this.actor.grab_key_focus();
+    }
+
+    _hasKeys() {
+        return global.stage_input_mode === Cinnamon.StageInputMode.FOCUSED && global.stage.get_key_focus() === this.actor;
+    }
+
+    // 還給放大前正在打字的視窗
+    _releaseKeys() {
+        const window = this._typingWindow;
+        this._typingWindow = null;
+        if (!this._hasKeys()) return;
+        global.stage.set_key_focus(null);
+        global.set_stage_input_mode(Cinnamon.StageInputMode.NORMAL);
+        if (window && window.get_compositor_private() && !window.minimized && window.showing_on_its_workspace() &&
+            window.located_on_workspace(global.workspace_manager.get_active_workspace()))
+            window.focus(global.get_current_time());
+    }
+
+    // 放大頁用左右鍵換天：接下來 24 小時、第一天、第二天…
+    _onKey(event) {
+        const step = { [Clutter.KEY_Left]: -1, [Clutter.KEY_KP_Left]: -1, [Clutter.KEY_Right]: 1, [Clutter.KEY_KP_Right]: 1 }[event.get_key_symbol()];
+        if (!step || !this._expanded) return Clutter.EVENT_PROPAGATE;
+        const dates = [null, ...this._columns.map(([date]) => date)];
+        const next = dates.indexOf(this._day) + step, now = event.get_time();
+        if (!this._timeline && this._plot && next >= 0 && next < dates.length && now - this._lastKey >= KEY_REPEAT) {
+            this._lastKey = now;
+            this._pickDay(dates[next] === null ? this._day : dates[next]);   // 再選一次同一天就是取消
+        }
+        return Clutter.EVENT_STOP;
+    }
+
     _stopMorph() {
         if (!this._morph) return;
         this._morph.stop();
@@ -657,6 +703,7 @@ class WeatherDesklet extends Desklet.Desklet {
         const [width, height] = this._small, area = this._workArea();
         this._expandedZoom = Math.min(ZOOM, area.width / width, area.height / height);
         this._expanded = true;
+        this._grabKeys();
         this._detail.show();        // 要先顯示，內容的高度才量得準
         this._buildDetail();
         const [x, y] = [this.actor.x, this.actor.y];
@@ -670,6 +717,7 @@ class WeatherDesklet extends Desklet.Desklet {
 
     _collapse() {
         this._stopMorph();
+        this._releaseKeys();
         this._frame.show();
         const [homeX, homeY] = this._isAtHomeShift() ? this._home.from : [this.actor.x, this.actor.y];
         const scale = 1 / this._expandedZoom;
@@ -679,6 +727,7 @@ class WeatherDesklet extends Desklet.Desklet {
     _finishCollapse() {
         this._stopMotion();
         this._stopMorph();
+        this._releaseKeys();
         this._expanded = false;
         this._day = null;
         this._columns = [];
